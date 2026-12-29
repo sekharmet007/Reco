@@ -157,6 +157,12 @@
 
       <div class="flex items-center gap-2">
         <div class="flex items-center gap-1.5 bg-slate-800/90 border border-slate-700 rounded-lg px-2 py-1">
+          <span class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Mo</span>
+          <select id="globalMonthSelect" class="bg-transparent text-xs font-bold text-emerald-300 focus:outline-none cursor-pointer">
+            <option value="LATEST" class="bg-slate-900 text-white">Latest</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-1.5 bg-slate-800/90 border border-slate-700 rounded-lg px-2 py-1">
           <span class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">FY</span>
           <select id="globalFySelect" class="bg-transparent text-xs font-bold text-sky-300 focus:outline-none cursor-pointer">
             <option value="ALL" class="bg-slate-900 text-white">All (FY 19–27)</option>
@@ -1888,7 +1894,7 @@
     });
 
     function renderActiveCharts() {
-      if (activeTab === 'overview') renderOverviewCharts();
+      if (activeTab === 'overview') { renderOverviewCharts(); applyGlobalPeriod(); }
       else if (activeTab === 'materials') renderMatChart();
       else if (activeTab === 'febalance') renderFeCharts();
       else if (activeTab === 'losses') renderLossCharts();
@@ -1901,32 +1907,182 @@
 
     // ---- GLOBAL FY SELECTOR ----
     let globalFy = 'FY 27';
-    function updateOverviewForFY(fy) {
-      globalFy = fy;
-      const cmpSel = document.getElementById('cmpFySelect');
-      if (cmpSel && fy !== 'ALL') cmpSel.value = fy;
-      if (fy === 'ALL') {
-        const s = SMS_DATA.fySummaries.find(x => x.fy === 'FY 27');
-        document.querySelector('#tab-overview h2').textContent = 'Executive KPI Summary — All FYs (FY 19–FY 27 Trend)';
-        renderOverviewCharts();
-        return;
+    
+    // ---- DYNAMIC GLOBAL MONTH + FY PERIOD ENGINE ----
+    let globalMode = 'MONTH'; // 'MONTH' or 'FY'
+    let globalSelectedYm = null; // defaults to latest available month in SMS_DATA.timeSeries
+
+    function getLatestRec() {
+      const ts = SMS_DATA.timeSeries;
+      return ts[ts.length - 1];
+    }
+
+    function populateGlobalMonthDropdown() {
+      const mSel = document.getElementById('globalMonthSelect');
+      if (!mSel) return;
+      const fyFilter = document.getElementById('globalFySelect').value;
+      const list = fyFilter === 'ALL' ? [...SMS_DATA.timeSeries].reverse() : [...SMS_DATA.timeSeries].filter(r => r.fy === fyFilter).reverse();
+      const latest = getLatestRec();
+      if (!globalSelectedYm && latest) globalSelectedYm = latest.ym;
+
+      const fyOpt = fyFilter === 'ALL'
+        ? `<option value="FY_AVG" class="bg-slate-900 text-white">All FY Avg</option>`
+        : `<option value="FY_AVG" class="bg-slate-900 text-white">${fyFilter} Avg</option>`;
+
+      mSel.innerHTML = fyOpt + list.map(r =>
+        `<option value="${r.ym}" class="bg-slate-900 text-white">${r.lbl}${latest && r.ym === latest.ym ? ' (Latest)' : ''}</option>`
+      ).join('');
+
+      if (globalMode === 'FY') {
+        mSel.value = 'FY_AVG';
+      } else if ([...mSel.options].some(o => o.value === globalSelectedYm)) {
+        mSel.value = globalSelectedYm;
+      } else if (list.length) {
+        globalSelectedYm = list[0].ym;
+        mSel.value = globalSelectedYm;
       }
-      if (fy === 'FY 27') {
-        document.querySelector('#tab-overview h2').textContent = 'Executive KPI Summary — Nov 2026 & FY 27 YTD';
-      } else {
-        document.querySelector('#tab-overview h2').textContent = `Executive KPI Summary — ${fy} Annual View`;
+    }
+
+    function avgField(rows, k) {
+      const vals = rows.map(r => r[k]).filter(v => v !== null && v !== undefined && !Number.isNaN(v));
+      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    }
+    function sumField(rows, k) {
+      const vals = rows.map(r => r[k]).filter(v => v !== null && v !== undefined && !Number.isNaN(v));
+      return vals.length ? vals.reduce((a, b) => a + b, 0) : null;
+    }
+
+    function computeDynamicKPIs() {
+      const fyVal = document.getElementById('globalFySelect').value;
+      const latest = getLatestRec();
+      const isLatestMo = (globalMode === 'MONTH' && latest && globalSelectedYm === latest.ym);
+
+      if (globalMode === 'FY') {
+        const rows = fyVal === 'ALL' ? SMS_DATA.timeSeries : SMS_DATA.timeSeries.filter(r => r.fy === fyVal);
+        const csSum = sumField(rows, 'cs');
+        const hSum = sumField(rows, 'heats');
+        const cw = avgField(rows, 'castWeight');
+        const hms = avgField(rows, 'hmScrap');
+        const sf = avgField(rows, 'slagFe');
+        const lime = avgField(rows, 'lime');
+        const bof = avgField(rows, 'bofSlag');
+        const lr = avgField(rows, 'ladleRet');
+        const rb = avgField(rows, 'reblowPct');
+        const lbl = fyVal === 'ALL' ? 'All FYs (FY 19–27)' : fyVal;
+        return {
+          heading: `Executive KPI Summary — ${lbl} Average`,
+          fluxVals: [lime, avgField(rows, 'dolo'), avgField(rows, 'ironOre')],
+          rows,
+          kpis: [
+            { title: `Crude Steel (${lbl})`, value: csSum ? (csSum/1e6).toFixed(2)+' Mt' : '—', sub: `${rows.length} mos · ${hSum ? fmtInt(hSum)+' heats' : '—'}`, status: 'ON TARGET', cls: 'badge-ok', delta: `${lbl}`, tab: 'overview' },
+            { title: 'Avg Cast Weight', value: cw !== null ? fmt(cw, 2)+' t' : '—', sub: 'FY 19–24 avg: ~305 t/heat', status: cw !== null && cw < 298 ? 'WATCH' : 'ON TARGET', cls: cw !== null && cw < 298 ? 'badge-warn' : 'badge-ok', delta: cw !== null ? `${(cw-305>=0?'+':'')+(cw-305).toFixed(1)} vs FY24` : '—', tab: 'compare' },
+            { title: 'HM + Scrap Rate', value: hms !== null ? fmt(hms, 1)+' kg/TCS' : '—', sub: 'ABP Target: 1,104.0 kg/TCS', status: hms > 1115 ? 'CRITICAL' : (hms > 1104 ? 'WATCH' : 'ON TARGET'), cls: hms > 1115 ? 'badge-crit' : (hms > 1104 ? 'badge-warn' : 'badge-ok'), delta: hms !== null ? `${hms-1104>=0?'+':''}${fmt(hms-1104,1)} vs ABP` : '—', tab: 'febalance' },
+            { title: 'LD Slag Fe(t) %', value: sf !== null ? fmt(sf, 2)+'%' : '—', sub: 'Benchmark target: ≤ 16.5%', status: sf > 17.5 ? 'CRITICAL' : (sf > 16.5 ? 'WATCH' : 'ON TARGET'), cls: sf > 17.5 ? 'badge-crit' : (sf > 16.5 ? 'badge-warn' : 'badge-ok'), delta: sf !== null ? `${sf-16.5>=0?'+':''}${fmt(sf-16.5,2)}%` : '—', tab: 'compare' },
+            { title: 'Total Lime Rate', value: lime !== null ? fmt(lime, 2)+' kg/TCS' : '—', sub: 'ABP Target: 70.20 kg/TCS', status: lime > 75 ? 'CRITICAL' : (lime > 70.2 ? 'WATCH' : 'ON TARGET'), cls: lime > 75 ? 'badge-crit' : (lime > 70.2 ? 'badge-warn' : 'badge-ok'), delta: lime !== null ? `${lime-70.2>=0?'+':''}${fmt(lime-70.2,2)} vs ABP` : '—', tab: 'materials' },
+            { title: 'BOF Slag Rate', value: bof !== null ? fmt(bof, 1)+' kg/TCS' : '—', sub: 'FY 26 Baseline: 138.7 kg/TCS', status: bof > 155 ? 'CRITICAL' : (bof > 140 ? 'WATCH' : 'ON TARGET'), cls: bof > 155 ? 'badge-crit' : (bof > 140 ? 'badge-warn' : 'badge-ok'), delta: bof !== null ? `${bof-138.7>=0?'+':''}${fmt(bof-138.7,1)}` : '—', tab: 'losses' },
+            { title: 'Ladle Return', value: lr !== null ? fmt(lr, 2)+' kg/TCS' : '—', sub: 'ABP Target: 6.80 kg/TCS', status: lr > 8.5 ? 'CRITICAL' : (lr > 6.8 ? 'WATCH' : 'ON TARGET'), cls: lr > 8.5 ? 'badge-crit' : (lr > 6.8 ? 'badge-warn' : 'badge-ok'), delta: lr !== null ? `${lr-6.8>=0?'+':''}${fmt(lr-6.8,2)} vs ABP` : '—', tab: 'losses' },
+            { title: 'Reblow Rate', value: rb !== null ? fmt(rb, 2)+'%' : '—', sub: 'FY 26 Baseline: 4.30%', status: rb > 5.5 ? 'CRITICAL' : (rb > 4.5 ? 'WATCH' : 'ON TARGET'), cls: rb > 5.5 ? 'badge-crit' : (rb > 4.5 ? 'badge-warn' : 'badge-ok'), delta: rb !== null ? `${rb-4.3>=0?'+':''}${fmt(rb-4.3,2)}%` : '—', tab: 'mondelta' },
+          ]
+        };
       }
-      // Re-render overview production trend for selected FY
-      const col = getChartColors();
-      const rows = SMS_DATA.timeSeries.filter(p => p.fy === fy);
-      if (rows.length > 0 && activeTab === 'overview') {
+
+      // MONTH MODE (default = latest available month!)
+      const idx = SMS_DATA.timeSeries.findIndex(r => r.ym === globalSelectedYm);
+      const rec = idx >= 0 ? SMS_DATA.timeSeries[idx] : latest;
+      const prev = idx > 0 ? SMS_DATA.timeSeries[idx - 1] : null;
+      const rows = fyVal === 'ALL' ? SMS_DATA.timeSeries : SMS_DATA.timeSeries.filter(r => r.fy === rec.fy);
+      const dStr = (cur, p, dec = 1) => (cur !== null && cur !== undefined && p !== null && p !== undefined)
+        ? `${cur - p >= 0 ? '+' : ''}${fmt(cur - p, dec)} MoM` : '—';
+
+      const kpis = [
+        { title: `Crude Steel (${rec.lbl})`, value: rec.cs !== null ? fmtInt(rec.cs)+' t' : '—', sub: `${rec.heats ? fmtInt(rec.heats)+' heats' : '—'} · ${rec.heatsDay ? fmt(rec.heatsDay,1)+' h/day' : ''}`, status: 'ON TARGET', cls: 'badge-ok', delta: dStr(rec.cs, prev?.cs, 0), tab: 'mondelta' },
+        { title: isLatestMo ? 'Shop Yield (Latest)' : `Cast Weight (${rec.lbl})`,
+          value: isLatestMo ? fmt(SMS_DATA.feBalance.yields.shopYieldPct, 2)+'%' : (rec.castWeight !== null ? fmt(rec.castWeight, 2)+' t' : '—'),
+          sub: isLatestMo ? `MFY ${fmt(SMS_DATA.feBalance.yields.mfyPct,2)}% · LCY ${fmt(SMS_DATA.feBalance.yields.lcyPct,2)}%` : `Prev: ${prev?.castWeight ? fmt(prev.castWeight,2)+' t' : '—'}`,
+          status: isLatestMo ? 'WATCH' : (rec.castWeight < 298 ? 'WATCH' : 'ON TARGET'), cls: (isLatestMo || rec.castWeight < 298) ? 'badge-warn' : 'badge-ok',
+          delta: isLatestMo ? `Gap: ${fmt(SMS_DATA.feBalance.totals.feBalanceGapPct,3)}%` : dStr(rec.castWeight, prev?.castWeight, 2), tab: isLatestMo ? 'febalance' : 'compare' },
+        { title: `HM + Scrap (${rec.lbl})`, value: rec.hmScrap !== null ? fmt(rec.hmScrap, 1)+' kg/TCS' : '—', sub: `ABP: 1,104.0 · Prev: ${prev?.hmScrap ? fmt(prev.hmScrap,1) : '—'}`, status: rec.hmScrap > 1115 ? 'CRITICAL' : (rec.hmScrap > 1104 ? 'WATCH' : 'ON TARGET'), cls: rec.hmScrap > 1115 ? 'badge-crit' : (rec.hmScrap > 1104 ? 'badge-warn' : 'badge-ok'), delta: rec.hmScrap !== null ? `${rec.hmScrap-1104>=0?'+':''}${fmt(rec.hmScrap-1104,1)} vs ABP` : '—', tab: 'febalance' },
+        { title: `LD Slag Fe(t) (${rec.lbl})`, value: rec.slagFe !== null ? fmt(rec.slagFe, 2)+'%' : '—', sub: `Prev: ${prev?.slagFe ? fmt(prev.slagFe,2)+'%' : '—'} · Target ≤16.5%`, status: rec.slagFe > 17.5 ? 'CRITICAL' : (rec.slagFe > 16.5 ? 'WATCH' : 'ON TARGET'), cls: rec.slagFe > 17.5 ? 'badge-crit' : (rec.slagFe > 16.5 ? 'badge-warn' : 'badge-ok'), delta: dStr(rec.slagFe, prev?.slagFe, 2), tab: 'compare' },
+        { title: `Total Lime (${rec.lbl})`, value: rec.lime !== null ? fmt(rec.lime, 2)+' kg/TCS' : '—', sub: `ABP: 70.20 · Prev: ${prev?.lime ? fmt(prev.lime,2) : '—'}`, status: rec.lime > 75 ? 'CRITICAL' : (rec.lime > 70.2 ? 'WATCH' : 'ON TARGET'), cls: rec.lime > 75 ? 'badge-crit' : (rec.lime > 70.2 ? 'badge-warn' : 'badge-ok'), delta: rec.lime !== null ? `${rec.lime-70.2>=0?'+':''}${fmt(rec.lime-70.2,2)} vs ABP` : '—', tab: 'materials' },
+        { title: `BOF Slag (${rec.lbl})`, value: rec.bofSlag !== null ? fmt(rec.bofSlag, 1)+' kg/TCS' : '—', sub: `Prev: ${prev?.bofSlag ? fmt(prev.bofSlag,1) : '—'} · FY26: 138.7`, status: rec.bofSlag > 155 ? 'CRITICAL' : (rec.bofSlag > 140 ? 'WATCH' : 'ON TARGET'), cls: rec.bofSlag > 155 ? 'badge-crit' : (rec.bofSlag > 140 ? 'badge-warn' : 'badge-ok'), delta: dStr(rec.bofSlag, prev?.bofSlag, 1), tab: 'losses' },
+        { title: `Ladle Return (${rec.lbl})`, value: rec.ladleRet !== null ? fmt(rec.ladleRet, 2)+' kg/TCS' : '—', sub: `ABP: 6.80 · Prev: ${prev?.ladleRet ? fmt(prev.ladleRet,2) : '—'}`, status: rec.ladleRet > 8.5 ? 'CRITICAL' : (rec.ladleRet > 6.8 ? 'WATCH' : 'ON TARGET'), cls: rec.ladleRet > 8.5 ? 'badge-crit' : (rec.ladleRet > 6.8 ? 'badge-warn' : 'badge-ok'), delta: rec.ladleRet !== null ? `${rec.ladleRet-6.8>=0?'+':''}${fmt(rec.ladleRet-6.8,2)} vs ABP` : '—', tab: 'losses' },
+        { title: `Reblow Rate (${rec.lbl})`, value: rec.reblowPct !== null ? fmt(rec.reblowPct, 2)+'%' : '—', sub: `Prev: ${prev?.reblowPct ? fmt(prev.reblowPct,2)+'%' : '—'} · FY26: 4.3%`, status: rec.reblowPct > 5.5 ? 'CRITICAL' : (rec.reblowPct > 4.5 ? 'WATCH' : 'ON TARGET'), cls: rec.reblowPct > 5.5 ? 'badge-crit' : (rec.reblowPct > 4.5 ? 'badge-warn' : 'badge-ok'), delta: dStr(rec.reblowPct, prev?.reblowPct, 2), tab: 'mondelta' },
+      ];
+
+      return {
+        heading: `Executive KPI Summary — ${rec.lbl} (${rec.fy})${isLatestMo ? ' · Latest Available' : ''}`,
+        fluxVals: [rec.lime, rec.dolo, rec.ironOre],
+        rows,
+        kpis
+      };
+    }
+
+    function applyGlobalPeriod() {
+      const data = computeDynamicKPIs();
+      document.querySelector('#tab-overview h2').textContent = data.heading;
+      const cCrit = data.kpis.filter(k => k.status === 'CRITICAL').length;
+      const cWarn = data.kpis.filter(k => k.status === 'WATCH').length;
+      const cOk = data.kpis.filter(k => k.status === 'ON TARGET').length;
+      document.getElementById('countCrit').textContent = cCrit + ' Critical';
+      document.getElementById('countWarn').textContent = cWarn + ' Watch';
+      document.getElementById('countOk').textContent = cOk + ' On Target';
+
+      document.getElementById('majorKpiGrid').innerHTML = data.kpis.map(k => `
+        <div class="card kpi-card p-4 flex flex-col justify-between" data-jump="${k.tab}">
+          <div class="flex items-start justify-between gap-2 mb-2">
+            <span class="text-xs font-semibold text-soft leading-tight">${k.title}</span>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${k.cls}">${k.status}</span>
+          </div>
+          <div class="text-2xl font-extrabold tracking-tight mb-1">${k.value}</div>
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span class="text-soft truncate">${k.sub}</span>
+            <span class="font-semibold text-sky-600 dark:text-sky-400 shrink-0">${k.delta}</span>
+          </div>
+        </div>
+      `).join('');
+      document.querySelectorAll('#majorKpiGrid .kpi-card').forEach(el => {
+        el.addEventListener('click', () => switchTab(el.dataset.jump));
+      });
+
+      // Keep Month Delta synced if user picked a specific month
+      if (globalMode === 'MONTH' && globalSelectedYm) {
+        const mdM = document.getElementById('mdMonthSelect');
+        if (mdM && [...mdM.options].some(o => o.value === globalSelectedYm)) mdM.value = globalSelectedYm;
+      }
+
+      if (activeTab === 'overview') {
+        const col = getChartColors();
+        const rows = data.rows;
         makeChart('chartProdTrend', {
           type: 'bar',
           data: {
             labels: rows.map(r => r.lbl),
             datasets: [
-              { label: 'Liquid Steel (t)', data: rows.map(r => r.ls), backgroundColor: 'rgba(14, 165, 233, 0.35)', borderColor: '#0284c7', borderWidth: 1.5, borderRadius: 4 },
-              { label: 'Crude Steel (t)', data: rows.map(r => r.cs), type: 'line', borderColor: '#10b981', backgroundColor: '#10b981', tension: 0.3, borderWidth: 2.5, pointRadius: 4 }
+              { label: 'Liquid Steel (t)', data: rows.map(r => r.ls),
+                backgroundColor: rows.map(r => (globalMode === 'MONTH' && r.ym === globalSelectedYm) ? 'rgba(239, 68, 68, 0.55)' : 'rgba(14, 165, 233, 0.35)'),
+                borderColor: rows.map(r => (globalMode === 'MONTH' && r.ym === globalSelectedYm) ? '#ef4444' : '#0284c7'),
+                borderWidth: 1.5, borderRadius: 4 },
+              { label: 'Crude Steel (t)', data: rows.map(r => r.cs), type: 'line', borderColor: '#10b981', backgroundColor: '#10b981', tension: 0.3, borderWidth: 2, pointRadius: rows.length > 30 ? 0 : 4 }
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: col.text, font: { size: 11 } } } },
+            scales: {
+              x: { ticks: { color: col.text, maxTicksLimit: 12 }, grid: { display: false } },
+              y: { ticks: { color: col.text, callback: v => (v/1000).toFixed(0)+'k' }, grid: { color: col.grid } }
+            }
+          }
+        });
+
+        const rs = SMS_DATA.recoNov26.summary;
+        makeChart('chartFluxAbp', {
+          type: 'bar',
+          data: {
+            labels: ['Lime', 'Dolo', 'Iron Ore'],
+            datasets: [
+              { label: globalMode === 'FY' ? 'Period Avg' : 'Selected Mo', data: data.fluxVals, backgroundColor: '#0284c7', borderRadius: 4 },
+              { label: 'ABP', data: [rs.limeABP, rs.doloABP, rs.ironOreABP], backgroundColor: '#94a3b8', borderRadius: 4 }
             ]
           },
           options: {
@@ -1934,13 +2090,45 @@
             plugins: { legend: { labels: { color: col.text, font: { size: 11 } } } },
             scales: {
               x: { ticks: { color: col.text }, grid: { display: false } },
-              y: { ticks: { color: col.text, callback: v => (v/1000).toFixed(0)+'k' }, grid: { color: col.grid } }
+              y: { ticks: { color: col.text }, grid: { color: col.grid } }
             }
           }
         });
+      } else if (activeTab === 'mondelta') {
+        renderMonthDelta();
+      } else if (activeTab === 'compare') {
+        renderCompareLab();
       }
-      if (activeTab === 'compare') renderCompareLab();
     }
+
+    function updateOverviewForFY(fy) {
+      globalFy = fy;
+      populateGlobalMonthDropdown();
+      if (fy === 'ALL') {
+        globalMode = 'FY';
+        document.getElementById('globalMonthSelect').value = 'FY_AVG';
+      } else {
+        const fyRows = SMS_DATA.timeSeries.filter(r => r.fy === fy);
+        if (globalMode === 'MONTH' && fyRows.length) {
+          globalSelectedYm = fyRows[fyRows.length - 1].ym;
+          document.getElementById('globalMonthSelect').value = globalSelectedYm;
+        }
+      }
+      const cmpSel = document.getElementById('cmpFySelect');
+      if (cmpSel && [...cmpSel.options].some(o => o.value === fy)) cmpSel.value = fy;
+      applyGlobalPeriod();
+    }
+
+    document.getElementById('globalMonthSelect').addEventListener('change', (e) => {
+      if (e.target.value === 'FY_AVG') {
+        globalMode = 'FY';
+      } else {
+        globalMode = 'MONTH';
+        globalSelectedYm = e.target.value;
+      }
+      applyGlobalPeriod();
+      showToast('Dashboard updated to ' + e.target.options[e.target.selectedIndex].text);
+    });
     document.getElementById('globalFySelect').addEventListener('change', (e) => {
       updateOverviewForFY(e.target.value);
       showToast('Financial Year set to ' + e.target.options[e.target.selectedIndex].text);
@@ -2605,8 +2793,11 @@
           done++;
           if (done === files.length) {
             rebuildFyDropdowns();
+            const latestNow = getLatestRec();
+            if (latestNow) { globalMode = 'MONTH'; globalSelectedYm = latestNow.ym; }
+            populateGlobalMonthDropdown();
             populateMdDropdowns();
-            renderOverview();
+            applyGlobalPeriod();
             initFeTab();
             initFerroTab();
             renderActiveCharts();
@@ -2989,6 +3180,8 @@
       initFerroTab();
       initGradeMixTab();
       renderExplorer();
+      populateGlobalMonthDropdown();
+      applyGlobalPeriod();
       renderOverviewCharts();
     });
   </script>
